@@ -42,6 +42,8 @@ Verification and authentication is performed via EIP-191, using the `address` fi
 Replay protection relies on a **single-use nonce** that your server issues, stores alongside the pending session, passes to `verify`, and consumes on success. Always pass the `nonce` you issued — a signature verified without a nonce check can be replayed.
 
 ```python
+import siwe
+
 try:
     message.verify(
         signature="0x...",
@@ -52,8 +54,8 @@ try:
         strict=True,
     )
     # Consume the nonce now so it cannot be replayed.
-except siwe.VerificationError:
-    # Invalid
+except siwe.VerificationError as exc:
+    raise PermissionError("Sign-in failed") from exc
 ```
 
 Passing `strict=True` enforces that `domain`, `uri`, `chain_id`, and `nonce` are all supplied. Prefer it for authentication flows.
@@ -104,8 +106,10 @@ print(message.prepare_message())
 Parsing and verifying a `SiweMessage` is easy:
 
 ```python
+import siwe
+
 try:
-    message = SiweMessage.from_message(eip_4361_string)
+    message = siwe.SiweMessage.from_message(eip_4361_string)
     message.verify(
         signature,
         domain="example.com",
@@ -114,20 +118,15 @@ try:
         chain_id=1,
         strict=True,
     )
-except ValueError:
-    # Invalid message format
-    print("Authentication attempt rejected.")
-except siwe.ExpiredMessage:
-    print("Authentication attempt rejected.")
-except siwe.DomainMismatch:
-    print("Authentication attempt rejected.")
-except siwe.NonceMismatch:
-    print("Authentication attempt rejected.")
-except siwe.InvalidSignature:
-    print("Authentication attempt rejected.")
+except (ValueError, siwe.VerificationError) as exc:
+    raise PermissionError("Sign-in failed") from exc
 
-# Message has been verified. Invalidate the stored nonce, then continue with authorization/other.
+# Atomically consume the server's unexpired challenge before granting a session.
+if not consume_challenge(expected_nonce):
+    raise PermissionError("Challenge has expired or was already used")
 ```
+
+Verification checks `issued_at` and both optional time bounds again, including after assignment or deserialization. Invalid timestamps raise `siwe.InvalidTimeFormat`, a subclass of `siwe.VerificationError`. The start of the interval is inclusive and expiration is exclusive. Timestamps must have a year supported by Python's `datetime` (0001–9999). Leap seconds are unsupported.
 
 ## Testing
 
