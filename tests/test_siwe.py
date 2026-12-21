@@ -335,7 +335,9 @@ class TestVerifyHardening:
         ).signature
         m.verify(signature, timestamp=datetime_from_iso8601_string(m.not_before))
         with pytest.raises(ExpiredMessage):
-            m.verify(signature, timestamp=datetime_from_iso8601_string(m.expiration_time))
+            m.verify(
+                signature, timestamp=datetime_from_iso8601_string(m.expiration_time)
+            )
 
     @pytest.mark.parametrize("abnf", [True, False])
     def test_lowercase_and_fractional_time_bounds(self, abnf):
@@ -347,7 +349,9 @@ class TestVerifyHardening:
         text = m.prepare_message()
         parsed = SiweMessage.from_message(text, abnf=abnf)
         assert parsed.prepare_message() == text
-        signature = self.account.sign_message(messages.encode_defunct(text=text)).signature
+        signature = self.account.sign_message(
+            messages.encode_defunct(text=text)
+        ).signature
         clock = datetime_from_iso8601_string("2024-02-29T12:00:00Z")
         with pytest.raises(NotYetValidMessage):
             parsed.verify(signature, timestamp=clock)
@@ -542,6 +546,7 @@ class TestValidChars:
         rule = _get_abnf_rule(test["rule"])
         node = rule.parse_all(test["input"])
         assert node is not None
+
 
 class TestInvalidChars:
     @pytest.mark.parametrize(
