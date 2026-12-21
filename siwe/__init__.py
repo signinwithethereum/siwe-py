@@ -7,6 +7,7 @@ from .siwe import (
     DomainMismatch,
     ExpiredMessage,
     InvalidSignature,
+    InvalidTimeFormat,
     ISO8601Datetime,
     MalformedSession,
     NonceMismatch,

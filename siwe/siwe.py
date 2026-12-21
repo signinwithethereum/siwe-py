@@ -1,5 +1,6 @@
 """Main module for SIWE messages construction and validation."""
 
+import re
 import secrets
 import string
 from datetime import datetime, timezone
@@ -23,6 +24,7 @@ from typing_extensions import Annotated
 from web3 import BaseProvider, Web3
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError, Web3RPCError
 
+from .defs import DATETIME
 from .grammars import eip4361
 from .parsed import ABNFParsedMessage, RegExpParsedMessage
 
@@ -78,6 +80,10 @@ class InvalidSignature(VerificationError):
     """The signature does not match the message."""
 
     pass
+
+
+class InvalidTimeFormat(VerificationError):
+    """A message timestamp or the verification clock is invalid."""
 
 
 class ExpiredMessage(VerificationError):
@@ -169,8 +175,28 @@ AnyUrlStr = Annotated[str, BeforeValidator(_validate_rfc3986_uri)]
 
 def datetime_from_iso8601_string(val: str) -> datetime:
     """Convert an ISO-8601 Datetime string into a valid datetime object."""
-    _validate_eip4361_rule("issued-at", val)
-    return datetime.fromisoformat(val.replace(".000Z", "Z").replace("Z", "+00:00"))
+    # Require RFC 3339 components before fromisoformat can normalize offsets.
+    if not isinstance(val, str) or not re.fullmatch(DATETIME, val):
+        raise ValueError("Invalid RFC 3339 timestamp")
+    # Python 3.10 accepts only three or six fractional digits. Normalize the
+    # parser input while retaining the original string for signing.
+    iso = val.upper().replace("Z", "+00:00")
+    if iso[19] == ".":
+        fraction = iso[20:-6]
+        iso = iso[:20] + fraction[:6].ljust(6, "0") + iso[-6:]
+    return datetime.fromisoformat(iso)
+
+
+def _before(clock: datetime, bound: datetime, text: str) -> bool:
+    """Compare a microsecond clock with an arbitrary-precision RFC 3339 bound."""
+    # During a repeated local hour, equality with a fixed-offset datetime can
+    # be false even when both clocks refer to the same instant.
+    if clock < bound:
+        return True
+    if clock > bound:
+        return False
+    # At equality, any nonzero digits discarded by datetime put the bound later.
+    return re.search(r"\.[0-9]{6}[0-9]*[1-9]", text) is not None
 
 
 # NOTE: Do not override the original string, but ensure we do timestamp validation
@@ -306,9 +332,7 @@ class SiweMessage(BaseModel):
         if (
             hex_part == hex_part.lower() or hex_part == hex_part.upper()
         ) and not Web3.is_checksum_address(self.address):
-            self.warnings.append(
-                f"Address is not EIP-55 checksummed: {self.address}"
-            )
+            self.warnings.append(f"Address is not EIP-55 checksummed: {self.address}")
         return self
 
     @classmethod
@@ -419,9 +443,6 @@ class SiweMessage(BaseModel):
             if nonce is None:
                 raise VerificationError("Strict mode requires nonce parameter")
 
-        message = encode_defunct(text=self.prepare_message())
-        w3 = Web3(provider=provider)
-
         if scheme is not None and self.scheme != scheme:
             raise SchemeMismatch()
         if domain is not None and self.domain != domain:
@@ -435,23 +456,37 @@ class SiweMessage(BaseModel):
         if request_id is not None and self.request_id != request_id:
             raise RequestIdMismatch()
 
-        if timestamp is None:
-            verification_time = utc_now()
-        else:
-            verification_time = timestamp
-            if verification_time.tzinfo is None:
-                verification_time = verification_time.replace(tzinfo=timezone.utc)
-        if (
-            self.expiration_time is not None
-            and verification_time >= self.expiration_time._datetime
+        # Pydantic assignment, model_copy and model_construct can skip validation.
+        # Parse the current strings before encoding or invoking a signature backend.
+        try:
+            datetime_from_iso8601_string(self.issued_at)
+            expires = (
+                datetime_from_iso8601_string(self.expiration_time)
+                if self.expiration_time is not None
+                else None
+            )
+            start = (
+                datetime_from_iso8601_string(self.not_before)
+                if self.not_before is not None
+                else None
+            )
+        except (AttributeError, ValueError) as exc:
+            raise InvalidTimeFormat("Invalid SIWE timestamp") from exc
+
+        verification_time = utc_now() if timestamp is None else timestamp
+        if not isinstance(verification_time, datetime):
+            raise InvalidTimeFormat("Expected a datetime for timestamp")
+        if verification_time.tzinfo is None:
+            verification_time = verification_time.replace(tzinfo=timezone.utc)
+        if expires is not None and not _before(
+            verification_time, expires, self.expiration_time
         ):
             raise ExpiredMessage()
-        if (
-            self.not_before is not None
-            and verification_time < self.not_before._datetime
-        ):
+        if start is not None and _before(verification_time, start, self.not_before):
             raise NotYetValidMessage()
 
+        message = encode_defunct(text=self.prepare_message())
+        w3 = Web3(provider=provider)
         try:
             address = w3.eth.account.recover_message(message, signature=signature)
         except Exception:

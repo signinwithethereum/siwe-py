@@ -16,6 +16,8 @@ from siwe.grammars.eip4361 import Rule as eip4361_rule
 from siwe.siwe import (
     ExpiredMessage,
     InvalidSignature,
+    InvalidTimeFormat,
+    NotYetValidMessage,
     SiweMessage,
     VerificationError,
     _hash_eip191_message,
@@ -294,6 +296,88 @@ class TestVerifyHardening:
         with pytest.raises(InvalidSignature):
             m.verify(None)
 
+    @pytest.mark.parametrize("field", ["issued_at", "expiration_time", "not_before"])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "not-a-date",
+            "2024-02-30T00:00:00Z",
+            "2024-02-29T00:00:00+00:60",
+            "2024-02-29T00:00:00Z\n ",
+            "",
+            0,
+            False,
+        ],
+    )
+    def test_validate_current_timestamps(self, field, value):
+        with pytest.raises(ValidationError):
+            self._build(**{field: value})
+        m = self._build().model_copy(update={field: value})
+        provider = EIP1271MagicValueProvider()
+        with pytest.raises(InvalidTimeFormat):
+            m.verify("0x", provider=provider)
+        assert not provider.call_data
+
+    def test_required_issued_at_and_clock(self):
+        m = self._build()
+        with pytest.raises(InvalidTimeFormat):
+            m.verify("0x", timestamp="not-a-date")
+        del m.issued_at
+        with pytest.raises(InvalidTimeFormat):
+            m.verify("0x")
+
+    def test_valid_bounds_after_assignment(self):
+        m = self._build()
+        m.not_before = "2024-02-29T13:00:00+01:00"
+        m.expiration_time = "2024-02-29T12:00:00.001Z"
+        signature = self.account.sign_message(
+            messages.encode_defunct(text=m.prepare_message())
+        ).signature
+        m.verify(signature, timestamp=datetime_from_iso8601_string(m.not_before))
+        with pytest.raises(ExpiredMessage):
+            m.verify(
+                signature, timestamp=datetime_from_iso8601_string(m.expiration_time)
+            )
+
+    @pytest.mark.parametrize("abnf", [True, False])
+    def test_lowercase_and_fractional_time_bounds(self, abnf):
+        m = self._build(
+            issued_at="2024-02-29t00:00:00.1z",
+            not_before="2024-02-29t12:00:00.0000001z",
+            expiration_time="2024-02-29T13:00:00.0000011+01:00",
+        )
+        text = m.prepare_message()
+        parsed = SiweMessage.from_message(text, abnf=abnf)
+        assert parsed.prepare_message() == text
+        signature = self.account.sign_message(
+            messages.encode_defunct(text=text)
+        ).signature
+        clock = datetime_from_iso8601_string("2024-02-29T12:00:00Z")
+        with pytest.raises(NotYetValidMessage):
+            parsed.verify(signature, timestamp=clock)
+        parsed.verify(signature, timestamp=clock.replace(microsecond=1))
+        with pytest.raises(ExpiredMessage):
+            parsed.verify(signature, timestamp=clock.replace(microsecond=2))
+
+    @pytest.mark.parametrize("fold", [0, 1])
+    def test_fractional_bounds_in_repeated_hour(self, fold):
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        zone = ZoneInfo("Europe/Berlin")
+        local = datetime(2026, 10, 25, 2, 30, tzinfo=zone, fold=fold)
+        utc = local.astimezone(timezone.utc)
+        bound = utc.strftime("%Y-%m-%dT%H:%M:%S.0000001Z")
+        upcoming = self._build(not_before=bound)
+        active = self._build(expiration_time=bound)
+        signature = self.account.sign_message(
+            messages.encode_defunct(text=active.prepare_message())
+        ).signature
+        for clock in (utc, local):
+            with pytest.raises(NotYetValidMessage):
+                upcoming.verify("0x", timestamp=clock)
+            active.verify(signature, timestamp=clock)
+
     def test_verify_accepts_naive_timestamp(self):
         from datetime import datetime
 
@@ -371,11 +455,17 @@ class TestFieldValidation:
     @pytest.mark.parametrize("field", ["issued_at", "expiration_time", "not_before"])
     @pytest.mark.parametrize(
         "timestamp",
-        ["2024-01-01 00:00:00Z", "2024-01-01T00:00:00", "2024-01-01t00:00:00z"],
+        ["2024-01-01 00:00:00Z", "2024-01-01T00:00:00", "2024-01-01t00:00:00+24:00"],
     )
     def test_rejects_non_rfc3339_timestamps(self, field, timestamp):
         with pytest.raises(ValidationError):
             SiweMessage(**{**self.base, field: timestamp})
+
+    @pytest.mark.parametrize("field", ["issued_at", "expiration_time", "not_before"])
+    def test_preserves_lowercase_rfc3339_timestamps(self, field):
+        timestamp = "2024-01-01t00:00:00z"
+        message = SiweMessage(**{**self.base, field: timestamp})
+        assert getattr(message, field) == timestamp
 
     def test_empty_request_id_round_trip(self):
         m = SiweMessage(**{**self.base, "request_id": ""})
@@ -456,6 +546,7 @@ class TestValidChars:
         rule = _get_abnf_rule(test["rule"])
         node = rule.parse_all(test["input"])
         assert node is not None
+
 
 class TestInvalidChars:
     @pytest.mark.parametrize(
