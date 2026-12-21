@@ -355,6 +355,25 @@ class TestVerifyHardening:
         with pytest.raises(ExpiredMessage):
             parsed.verify(signature, timestamp=clock.replace(microsecond=2))
 
+    @pytest.mark.parametrize("fold", [0, 1])
+    def test_fractional_bounds_in_repeated_hour(self, fold):
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+
+        zone = ZoneInfo("Europe/Berlin")
+        local = datetime(2026, 10, 25, 2, 30, tzinfo=zone, fold=fold)
+        utc = local.astimezone(timezone.utc)
+        bound = utc.strftime("%Y-%m-%dT%H:%M:%S.0000001Z")
+        upcoming = self._build(not_before=bound)
+        active = self._build(expiration_time=bound)
+        signature = self.account.sign_message(
+            messages.encode_defunct(text=active.prepare_message())
+        ).signature
+        for clock in (utc, local):
+            with pytest.raises(NotYetValidMessage):
+                upcoming.verify("0x", timestamp=clock)
+            active.verify(signature, timestamp=clock)
+
     def test_verify_accepts_naive_timestamp(self):
         from datetime import datetime
 

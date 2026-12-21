@@ -189,8 +189,12 @@ def datetime_from_iso8601_string(val: str) -> datetime:
 
 def _before(clock: datetime, bound: datetime, text: str) -> bool:
     """Compare a microsecond clock with an arbitrary-precision RFC 3339 bound."""
-    if clock != bound:
-        return clock < bound
+    # During a repeated local hour, equality with a fixed-offset datetime can
+    # be false even when both clocks refer to the same instant.
+    if clock < bound:
+        return True
+    if clock > bound:
+        return False
     # At equality, any nonzero digits discarded by datetime put the bound later.
     return re.search(r"\.[0-9]{6}[0-9]*[1-9]", text) is not None
 
