@@ -2,6 +2,8 @@
 
 This package provides a Python implementation of EIP-4361: Sign in with Ethereum.
 
+[Report a security vulnerability privately](https://github.com/signinwithethereum/siwe-py/blob/main/SECURITY.md).
+
 ## Installation
 
 SIWE can be easily installed in any Python project with pip:
